@@ -1,0 +1,29 @@
+# Section 2 · write this BEFORE `python run.py s2 matrix`. The run records when this file was saved.
+# check local suggests a worker count. Choose n_workers below before you predict.
+# matrix uses this count; an explicit --n must match it. Do not edit after measuring.
+# A number and one sentence of why. Wrong predictions cost nothing; missing reasoning does.
+n_workers: 8
+w1_route_cost:
+  threads: 0.95
+  processes: 4.0
+  async: 1.0
+  why: >-
+    Vòng lặp Python giữ GIL nên threads tốn thêm chi phí điều phối, async gọi hàm
+    đồng bộ trên một event loop, còn processes tận dụng nhiều lõi nhưng phải trả
+    chi phí spawn và chuyển tác vụ.
+w2_checksum:
+  threads: 4.5
+  processes: 3.5
+  async: 1.0
+  why: >-
+    SHA-256 nhả GIL khi băm khối 1 MB nên threads có thể chạy song song,
+    processes cũng chia được việc qua nhiều lõi nhưng tốn chi phí spawn,
+    còn async gọi hàm băm đồng bộ trên một event loop.
+w3_remote_call:
+  threads: 7.0
+  processes: 6.0
+  async: 7.4
+  why: >-
+    Cả ba cách đều có thể chồng thời gian chờ socket, với async ước tính 12 đợt
+    khoảng 65 ms cho 96 yêu cầu ở mức đồng thời 8, threads có thêm chi phí điều
+    phối và processes có thêm chi phí spawn.
