@@ -1,0 +1,10 @@
+OS Windows-11-10.0.22631-SP0 · Python 3.14.2
+[1] OK   hardware + driver (nvidia-smi): NVIDIA GeForce RTX 5060, 617.42, 8151 MiB, 12.0
+[2] OK   max CUDA the driver supports: 13.4
+[3] OK   PyTorch wheel + bundled CUDA runtime: torch 2.11.0+cu128, cuda 12.8
+[4] OK   runtime sees the device: NVIDIA GeForce RTX 5060
+[5] OK   wheel has kernels for this arch: capability sm_120, wheel archs ['sm_75', 'sm_80', 'sm_86', 'sm_90', 'sm_100', 'sm_120']
+[6] OK   cuDNN: 91900
+[7] OK   a real kernel runs and is correct: fp16 4096² matmul 7.6 TFLOP/s, max err vs fp32 0.063
+[8] OK   cuDNN conv kernel runs: (8, 64, 62, 62)
+ALL RUNGS PASS
