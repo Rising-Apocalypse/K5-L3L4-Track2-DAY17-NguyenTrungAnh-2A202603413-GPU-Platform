@@ -19,30 +19,42 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import torchvision
-import torchvision.transforms as T
-from PIL import Image
 
 from lab.common import DATA
 
 IMAGE_SIZE = 64          # the camera crop size used at the sorting station
-BATCH_SIZE = 16
-INFER_BATCH = 16
+BATCH_SIZE = 128
+INFER_BATCH = 128
 NUM_WORKERS = 0
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
 
 class ParcelImages(torch.utils.data.Dataset):
+    """Raw uint8 HWC 32x32 images; resize + normalise run on the GPU in preprocess()."""
+
     def __init__(self, split: str):
         d = np.load(DATA / "cifar10k.npz")
-        self.x, self.y = d[f"x_{split}"], d[f"y_{split}"]
-        self.tf = T.Compose([T.ToTensor(), T.Normalize(MEAN, STD)])
+        self.x = torch.from_numpy(d[f"x_{split}"])
+        self.y = torch.from_numpy(d[f"y_{split}"]).long()
 
     def __len__(self):
         return len(self.y)
 
     def __getitem__(self, i):
-        img = Image.fromarray(self.x[i]).resize((IMAGE_SIZE, IMAGE_SIZE), Image.BILINEAR)
-        return self.tf(img), int(self.y[i])
+        return self.x[i], self.y[i]
+
+
+def preprocess(x):
+    """uint8 NHWC (any device) -> normalised float NCHW at IMAGE_SIZE.
+
+    Bilinear with align_corners=False matches PIL BILINEAR for upscaling
+    (PIL only antialiases when shrinking), so predictions stay on the fp32 reference.
+    """
+    x = x.permute(0, 3, 1, 2).float().div_(255)
+    x = F.interpolate(x, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear", align_corners=False)
+    mean = torch.tensor(MEAN, device=x.device).view(1, 3, 1, 1)
+    std = torch.tensor(STD, device=x.device).view(1, 3, 1, 1)
+    return (x - mean) / std
 
 
 def build_model() -> torch.nn.Module:
@@ -65,23 +77,32 @@ def infer_loader():
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
+    model.to(memory_format=torch.channels_last)
+    # fp16 tensor cores; GradScaler avoids fp16 gradient underflow.
+    scaler = torch.amp.GradScaler("cuda")
     losses = []
     for step, (x, y) in enumerate(loader):
-        x, y = x.to(device), y.to(device)
-        loss = F.cross_entropy(model(x), y)
-        opt.zero_grad()
-        loss.backward()
-        opt.step()
-        losses.append(loss.item())
+        x = preprocess(x.to(device, non_blocking=True)).contiguous(memory_format=torch.channels_last)
+        y = y.to(device, non_blocking=True)
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = F.cross_entropy(model(x), y)
+        opt.zero_grad(set_to_none=True)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        losses.append(loss.detach())
         if step % 100 == 0:
-            print(f"  step {step:4d}  loss {np.mean(losses[-100:]):.3f}")
-    return losses
+            print(f"  step {step:4d}")
+    # One host sync for the whole epoch instead of one per step.
+    return torch.stack(losses).float().cpu().tolist()
 
 
 def prepare_for_inference(model, device):
-    return model.to(device).eval()
+    return model.to(device, memory_format=torch.channels_last).eval()
 
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(x)
+    x = preprocess(x).contiguous(memory_format=torch.channels_last)
+    with torch.autocast("cuda", dtype=torch.float16):
+        return model(x)
