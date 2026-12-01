@@ -50,15 +50,28 @@ def policy_cpu(obs: Obs, mem: dict) -> int:
 
 
 def policy_queue(obs: Obs, mem: dict) -> int:
-    """TODO (section 2, stage 6): scale on the work that is waiting, not on CPU.
+    """Scale on the work that is waiting, not on CPU.
 
-    Things a good answer thinks about (no formula given on purpose):
-      * how much work one worker clears per decision interval
-      * workers that are still starting will help soon, but not now
-      * a burst that lasts less than one cold start
-      * scaling down too eagerly, then paying the cold start again
+    need = (arrival rate x headroom + backlog / DRAIN_S) / capacity per worker.
+    Workers still starting count as capacity (cur = ready + starting), so a burst is not
+    ordered twice. Scale-down waits DOWN_HOLD_S of consistently lower demand, so a short
+    dip does not throw away a worker we would pay cold start for again.
     """
-    raise NotImplementedError("TODO: section 2, stage 6")
+    DRAIN_S, HEADROOM, DOWN_HOLD_S = 2, 1.2, 10
+    cur = obs.ready + obs.starting
+    # served/s equals arrivals/s while nothing is queued; when saturated keep the last estimate
+    rate = obs.running if obs.waiting == 0 else max(obs.running, mem.get("rate", 0.0))
+    mem["rate"] = 0.6 * mem["rate"] + 0.4 * rate if "rate" in mem else rate
+    lam = max(rate, mem["rate"])
+    want = max(MIN_WORKERS, math.ceil((lam * HEADROOM + obs.waiting / DRAIN_S) / obs.capacity))
+    if want < cur:
+        low = [(t, w) for t, w in mem.get("low", []) if obs.t - t <= DOWN_HOLD_S] + [(obs.t, want)]
+        mem["low"] = low
+        if obs.t - low[0][0] < DOWN_HOLD_S:
+            return cur
+        return max(w for _, w in low)
+    mem["low"] = []
+    return want
 
 
 POLICIES = {"cpu": policy_cpu, "queue": policy_queue}
