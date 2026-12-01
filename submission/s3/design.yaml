@@ -1,0 +1,60 @@
+app:
+  name: "LogiX-VN · phân loại ảnh kiện hàng"
+  one_line: "Nhân viên tại trạm phân loại nhận nhãn gợi ý từ ảnh crop và xác nhận các ca thiếu chắc chắn."
+load:
+  peak_rps: 300
+  peak_to_avg: 4
+  slo_p95_ms: 200
+  assumption_why: "Mở rộng từ 1 lên 100 trạm. Mỗi trạm gửi tối đa 3 ảnh mỗi giây trong 4 giờ cao điểm. Giả định 20 giờ còn lại có tải tổng 30 ảnh/s, cho trung bình ngày 75 ảnh/s."
+tiers:
+  - name: parcel-gateway
+    kind: Deployment
+    bound: cpu
+    load_share: 1.0
+    per_replica_rps: 150
+    target_util: 0.65
+    replicas_peak: 4
+    replicas_min: 2
+    latency_s: 0.02
+    in_flight: 6
+    cold_start_s: 0.5
+    scale_signal: cpu
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: parcel-classifier
+    kind: Deployment
+    bound: gpu
+    load_share: 1.0
+    per_replica_rps: 200
+    target_util: 0.70
+    replicas_peak: 3
+    replicas_min: 2
+    latency_s: 0.05
+    in_flight: 15
+    cold_start_s: 8
+    scale_signal: queue_depth
+    gpu: {type: "NVIDIA GeForce RTX 5060 8 GB", per_replica: 1, sharing: dedicated}
+evidence:
+  from_s1:
+    X_gpu_img_s: 28012.224536561935
+    T_cold_s: 0.12182269990444183
+  from_s2:
+    queue_policy_p95_wait_s: 0
+    cpu_policy_p95_wait_s: 204
+cost:
+  gpu_hour_usd: 0.50
+  gpu_hours_per_day_min: 48
+  gpu_hours_per_day_peak: 72
+  usd_per_1k_requests: 0.00401235
+failure_modes:
+  - what: "Các trạm đồng loạt gửi ảnh, đầy hàng đợi và làm nhãn đến muộn."
+    detect: "P95 tuổi ảnh trong hàng đợi trên 40 ms hoặc tỷ lệ HTTP 429 trên 1%."
+    respond: "Scale classifier theo backlog và tải vào, giảm nhịp gửi ở từng trạm và thay ảnh cũ bằng crop mới nhất của cùng kiện."
+  - what: "Pod GPU OOM hoặc không đạt kiểm tra sau khi nạp model mới."
+    detect: "Cảnh báo CUDA OOM, số pod Ready giảm hoặc kiểm tra ảnh mẫu thất bại."
+    respond: "Giữ pod lỗi ngoài Service, rollback bản model và giảm batch tối đa nếu OOM lặp lại."
+  - what: "Ánh sáng hoặc góc đặt camera đổi làm model phân sai loại kiện."
+    detect: "Theo dõi tỷ lệ confidence thấp và sai nhãn trên mẫu do nhân viên kiểm theo camera và ca làm."
+    respond: "Chuyển ảnh thiếu chắc chắn sang kiểm thủ công, chỉnh camera và thu mẫu có nhãn để đánh giá lại."
+  - what: "Mạng chập chờn làm trạm gửi lại ảnh của cùng kiện."
+    detect: "Tỷ lệ idempotency key trùng tăng theo trạm và độ tuổi của ảnh vượt deadline."
+    respond: "Dùng khóa trạm, mã kiện và số thứ tự ảnh, trả kết quả đã lưu ngắn hạn hoặc loại ảnh quá hạn."
